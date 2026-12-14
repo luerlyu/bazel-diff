@@ -1333,8 +1333,9 @@ A few inputs are normalized or extended on the way in:
   or through other such repositories, depends on it too, so a change to the target reaches the
   Go rules of every module that maps `rules_go`. Only labels that are main-graph nodes count
   (package patterns such as `//pkg:__subpackages__` do not), and other mapping entries add no
-  edge. A label a repository rule writes without receiving it as a whole attribute value is not
-  seen.
+  edge. A `patches` label adds no edge either: Bazel applies the patch to the fetched files, so
+  the repository cannot write its label, and the patch's contents are hashed into the repository.
+  A label a repository rule writes without receiving it as a whole attribute value is not seen.
   An attribute that names a workspace path absolutely (a crate or Go module built from a directory
   in the workspace, a `file://%workspace%` registry URL) is hashed relative to the workspace, so
   identical checkouts at different paths hash the same.
