@@ -4706,7 +4706,9 @@ fn main_target_key(value: &str) -> Option<String> {
 /// main-repository target its attributes name (first map). A repository reaches another only
 /// through a label its repository mapping resolves, so a repository whose mapping holds such a
 /// node, directly or through other such repositories, depends on it too (second map, canonical
-/// names). Other mapping entries add no edge: everything else stays coupled as before.
+/// names). Other mapping entries add no edge: everything else stays coupled as before. A
+/// `patches` label adds no edge either: Bazel applies the patch to the fetched files, so the
+/// repository cannot write its label, and the patch's contents are hashed into the repository.
 fn main_target_edges(
     repositories: &[Repository],
     main: MainTargetEdges<'_>,
@@ -4719,7 +4721,11 @@ fn main_target_edges(
         let Some(canonical) = repository.canonical_name.as_deref() else {
             continue;
         };
-        let labels = attribute_main_repo_labels(&repository.attribute)
+        let labels = repository
+            .attribute
+            .iter()
+            .filter(|attr| attr.name != "patches")
+            .flat_map(|attr| attribute_main_repo_labels(std::slice::from_ref(attr)))
             .filter_map(main_target_key)
             .filter(|label| main.nodes.is_none_or(|nodes| nodes.contains(label)))
             .collect::<BTreeSet<_>>();
@@ -7405,6 +7411,75 @@ mod tests {
                 ("gazelle++go_deps+org_golang_x_tools", "rules_go+"),
                 ("unrelated+", "gazelle+"),
             ])
+        );
+    }
+
+    /// A module patched with a main-repository file (`single_version_override(patches = ...)`)
+    /// gets no edges: every root-module repository maps it, so an edge would make a change to the
+    /// patch reach every one of them, while the patch's contents already reach the module's own
+    /// dependents through its hash. A label in another attribute of the same repository still
+    /// adds its edges.
+    #[test]
+    fn main_target_edges_skip_patches() {
+        let repository = |canonical: &str, attrs: &[(&str, &str)]| Repository {
+            canonical_name: Some(canonical.to_owned()),
+            attribute: attrs
+                .iter()
+                .map(|(name, value)| Attribute {
+                    name: (*name).into(),
+                    r#type: attribute::Discriminator::LabelList,
+                    string_list_value: vec![(*value).to_owned()],
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let repositories = [
+            repository("rules_go+", &[("patches", "@@//patches:rules_go.patch")]),
+            repository(
+                "toolchains_llvm+",
+                &[
+                    ("patches", "@@//patches:llvm.patch"),
+                    ("extra", "@@//:llvm_config"),
+                ],
+            ),
+            repository("+tools+protoc", &[]),
+        ];
+        let mappings = BTreeMap::from([(
+            "+tools+protoc".to_owned(),
+            [
+                ("rules_go", "rules_go+"),
+                ("toolchains_llvm", "toolchains_llvm+"),
+            ]
+            .into_iter()
+            .map(|(apparent, canonical)| (apparent.to_owned(), canonical.to_owned()))
+            .collect::<RepoMapping>(),
+        )]);
+        let nodes = HashSet::from([
+            "//patches:rules_go.patch".to_owned(),
+            "//patches:llvm.patch".to_owned(),
+            "//:llvm_config".to_owned(),
+        ]);
+        let (targets, repositories) = main_target_edges(
+            &repositories,
+            MainTargetEdges {
+                mappings: Some(&mappings),
+                nodes: Some(&nodes),
+            },
+        );
+        assert_eq!(
+            targets,
+            BTreeMap::from([(
+                "toolchains_llvm+".to_owned(),
+                BTreeSet::from(["//:llvm_config".to_owned()])
+            )])
+        );
+        assert_eq!(
+            repositories,
+            BTreeMap::from([(
+                "+tools+protoc".to_owned(),
+                BTreeSet::from(["toolchains_llvm+".to_owned()])
+            )])
         );
     }
 
